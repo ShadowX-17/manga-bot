@@ -1,117 +1,134 @@
-import os, re, requests
+import os, re, time, requests
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, filters
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
-HEADERS = {"User-Agent": "Mozilla/5.0"}
+HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+
+def safe_json_get(url, params):
+    for _ in range(3):
+        try:
+            r = requests.get(url, params=params, headers=HEADERS, timeout=20)
+            if r.status_code == 429:
+                time.sleep(2)
+                continue
+            if r.status_code != 200:
+                print(f"MangaDex status {r.status_code}: {r.text[:100]}")
+                time.sleep(1)
+                continue
+            if not r.text: continue
+            return r.json()
+        except Exception as e:
+            print(f"retry error: {e}")
+            time.sleep(1)
+    return None
 
 def search_manga(q):
-    r = requests.get("https://api.mangadex.org/manga", params={"title": q, "limit": 5}, headers=HEADERS, timeout=20).json()
+    data = safe_json_get("https://api.mangadex.org/manga", {"title": q, "limit": 5})
+    if not data: return []
     out=[]
-    for m in r.get("data",[]):
-        t=m["attributes"]["title"]
-        title=t.get("en") or list(t.values())[0]
-        out.append((m["id"], title))
+    for m in data.get("data",[]):
+        title = m["attributes"]["title"]
+        t = title.get("en") or title.get("ja-ro") or list(title.values())[0]
+        out.append((m["id"], t[:35]))
     return out
 
 def get_chapters(mid):
-    r = requests.get(f"https://api.mangadex.org/manga/{mid}/feed", params={"limit": 100, "translatedLanguage[]": ["en"], "order[chapter]": "asc"}, headers=HEADERS, timeout=25).json()
-    chs=[]
-    seen=set()
-    for c in r.get("data",[]):
-        num=c["attributes"].get("chapter")
-        if not num or num in seen: continue
-        try: float(num)
+    data = safe_json_get(f"https://api.mangadex.org/manga/{mid}/feed", {"limit": 100, "translatedLanguage[]": ["en"], "order[chapter]":"asc"})
+    if not data: return []
+    seen=set(); out=[]
+    for c in data.get("data",[]):
+        n=c["attributes"].get("chapter")
+        if not n or n in seen: continue
+        try: float(n)
         except: continue
-        seen.add(num)
-        chs.append({"num": num, "id": c["id"]})
-    chs.sort(key=lambda x: float(x["num"]))
-    return chs
+        seen.add(n); out.append((n, c["id"]))
+    out.sort(key=lambda x: float(x[0]))
+    return out
 
 def get_pages(cid):
     try:
-        j=requests.get(f"https://api.mangadex.org/at-home/server/{cid}", headers=HEADERS, timeout=20).json()
+        j = safe_json_get(f"https://api.mangadex.org/at-home/server/{cid}", {})
+        if not j: return []
         base=j["baseUrl"]; h=j["chapter"]["hash"]
-        data=j["chapter"].get("data") or j["chapter"].get("dataSaver") or []
-        return [f"{base}/data/{h}/{p}" for p in data]
+        data=j["chapter"].get("data") or []
+        return [f"{base}/data/{h}/{p}" for p in data][:25]
     except: return []
 
-def make_kb(chs, page):
-    per=10
-    start=page*per
-    kb=[[InlineKeyboardButton(f"📖 الفصل {c['num']}", callback_data=f"C|{c['id']}|{c['num']}")] for c in chs[start:start+per]]
-    kb=[[b] for b in [x for s in kb for x in s]]
-    nav=[]
-    if page>0: nav.append(InlineKeyboardButton("⬅️ السابق", callback_data=f"P|{page-1}"))
-    if start+per < len(chs): nav.append(InlineKeyboardButton("التالي ➡️", callback_data=f"P|{page+1}"))
-    if nav: kb.append(nav)
-    return InlineKeyboardMarkup(kb)
+async def start(u,c):
+    c.user_data.clear()
+    await u.message.reply_text("مرحبا ف ShadowX ✅\nأرسل اسم المانجا")
 
-async def send_chapter(chat_id, cid, num, context):
-    await context.bot.send_message(chat_id=chat_id, text=f"📸 جاري إرسال الفصل {num}...")
-    urls=get_pages(cid)
-    if not urls:
-        await context.bot.send_message(chat_id=chat_id, text=f"⚠️ الفصل {num} ما فيهش صور (Solo Leveling محذوفة من MangaDex). جرب One Piece أو Naruto باش تتأكد أن البوت خدام.")
-        return
-    await context.bot.send_message(chat_id=chat_id, text=f"وجدت {len(urls)} صفحة")
-    for u in urls[:30]:
-        try: await context.bot.send_photo(chat_id=chat_id, photo=u)
-        except: pass
-    await context.bot.send_message(chat_id=chat_id, text="✅ انتهى")
-
-async def start(update, context):
-    await update.message.reply_text("مرحبا بك ف ShadowX\nأرسل اسم المانجا")
-
-async def handle_msg(update, context):
-    text=update.message.text.strip()
-    
-    # --- هذا هو الإصلاح ديال الفصل 1 ---
-    # إلا لقى كلمة فصل أو chap أو رقم صغير وكان مختار مانجا من قبل
-    match = re.search(r'(\d+(\.\d+)?)', text)
-    is_chapter_request = match and ("فصل" in text or "chap" in text.lower() or text.isdigit() or (len(text)<=4 and match))
-    
-    if is_chapter_request and "chapters" in context.user_data:
-        wanted = match.group(1)
-        # يقلب على الفصل المطلوب
-        for c in context.user_data["chapters"]:
-            if c["num"] == wanted or c["num"] == str(int(float(wanted))) if '.' not in wanted else False:
-                await send_chapter(update.effective_chat.id, c["id"], c["num"], context)
+async def msg(u,c):
+    txt=u.message.text.strip()
+    # فصل؟
+    m=re.search(r'\d+', txt)
+    if m and "chaps" in c.user_data and ("فصل" in txt or txt.isdigit()):
+        num=m.group(0)
+        for n,cid in c.user_data["chaps"]:
+            if n==num:
+                await u.message.reply_text(f"📸 جاري إرسال الفصل {num}...")
+                urls=get_pages(cid)
+                if not urls:
+                    await u.message.reply_text("⚠️ هاد الفصل ما فيهش صور (محذوف)")
+                    return
+                for p in urls:
+                    try: await c.bot.send_photo(chat_id=u.effective_chat.id, photo=p)
+                    except: pass
+                await u.message.reply_text("✅ انتهى")
                 return
-        # إلا ما لقاهش
-        await update.message.reply_text(f"ما لقيتش الفصل {wanted}، اختار من الأزرار لتحت 👇")
+        await u.message.reply_text(f"ما لقيتش الفصل {num}")
         return
-    # --- نهاية الإصلاح ---
 
-    await update.message.reply_text(f"🔍 جاري البحث عن {text}...")
-    res=search_manga(text)
-    if not res: await update.message.reply_text("ما لقيتش"); return
-    context.user_data["search_res"]=res
-    kb=[[InlineKeyboardButton(f"📚 {t[:35]}", callback_data=f"M|{i}")] for i,t in res]
-    await update.message.reply_text("اختر المانجا:", reply_markup=InlineKeyboardMarkup(kb))
+    await u.message.reply_text(f"🔍 كنقلب على {txt}...")
+    res=search_manga(txt)
+    if not res:
+        await u.message.reply_text("⚠️ MangaDex ما جاوبش دابا (بلوك مؤقت). عاود جرب من بعد دقيقة، ولا جرب اسم آخر: One Piece")
+        return
+    c.user_data["res"]=res
+    kb=[[InlineKeyboardButton(f"📚 {t}", callback_data=f"M{i}")] for i,t in enumerate(res)]
+    await u.message.reply_text("ختار المانجا:", reply_markup=InlineKeyboardMarkup(kb))
 
-async def btns(update, context):
-    q=update.callback_query; await q.answer()
+async def btn(u,c):
+    q=u.callback_query; await q.answer()
     d=q.data
-    if d.startswith("M|"):
-        idx=int(d.split("|")[1])
-        mid,title=context.user_data["search_res"][idx]
-        await q.edit_message_text(f"✅ {title} - جاري جلب الفصول...")
-        chs=get_chapters(mid)
-        if not chs: await q.message.reply_text("ما كاينش فصول، جرب مانجا أخرى"); return
-        context.user_data["chapters"]=chs
-        await q.message.reply_text(f"📖 {title} - {len(chs)} فصل - اختر:", reply_markup=make_kb(chs, 0))
-    elif d.startswith("P|"):
-        page=int(d.split("|")[1])
-        await q.edit_message_text(f"📖 الفصول - صفحة {page+1}", reply_markup=make_kb(context.user_data["chapters"], page))
-    elif d.startswith("C|"):
-        _, cid, num = d.split("|")
-        await send_chapter(q.message.chat_id, cid, num, context)
+    if d.startswith("M"):
+        idx=int(d[1:])
+        mid,title=c.user_data["res"][idx]
+        await q.edit_message_text(f"✅ {title} - كنقلب على الفصول...")
+        ch=get_chapters(mid)
+        if not ch:
+            await q.message.reply_text("ما كاينش فصول، جرب مانجا أخرى")
+            return
+        c.user_data["chaps"]=ch
+        kb=[[InlineKeyboardButton(f"📖 الفصل {n}", callback_data=f"C{n}")] for n,cid in ch[:10]]
+        if len(ch)>10: kb.append([InlineKeyboardButton("التالي ➡️", callback_data="NX10")])
+        await q.message.reply_text(f"{title} - {len(ch)} فصل:", reply_markup=InlineKeyboardMarkup(kb))
+    elif d.startswith("NX"):
+        page=int(d[2:]); ch=c.user_data["chaps"]
+        sl=ch[page:page+10]
+        kb=[[InlineKeyboardButton(f"📖 الفصل {n}", callback_data=f"C{n}")] for n,cid in sl]
+        nav=[]
+        if page>0: nav.append(InlineKeyboardButton("⬅️ السابق", callback_data=f"NX{page-10}"))
+        if page+10 < len(ch): nav.append(InlineKeyboardButton("التالي ➡️", callback_data=f"NX{page+10}"))
+        if nav: kb.append(nav)
+        await q.edit_message_text(f"الفصول {page+1}-{page+10}:", reply_markup=InlineKeyboardMarkup(kb))
+    elif d.startswith("C"):
+        num=d[1:]
+        for n,cid in c.user_data["chaps"]:
+            if n==num:
+                await q.message.reply_text(f"📸 جاري إرسال الفصل {num}...")
+                for p in get_pages(cid):
+                    try: await c.bot.send_photo(chat_id=q.message.chat_id, photo=p)
+                    except: pass
+                await q.message.reply_text("✅ انتهى")
+                break
 
 def main():
     app=Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CallbackQueryHandler(btns))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_msg))
+    app.add_handler(CallbackQueryHandler(btn))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, msg))
     app.run_polling()
 
 if __name__=="__main__": main()
