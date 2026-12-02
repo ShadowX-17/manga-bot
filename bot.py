@@ -1,4 +1,5 @@
-import os, requests
+import os
+import requests
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, filters, ContextTypes
 
@@ -6,11 +7,13 @@ BOT_TOKEN = os.getenv("BOT_TOKEN")
 
 def search_manga(q):
     try:
-        r = requests.get("https://api.mangadex.org/manga", params={"title": q, "limit": 5}, timeout=15).json()
+        url = "https://api.mangadex.org/manga"
+        res = requests.get(url, params={"title": q, "limit": 5}, timeout=15)
+        data = res.json()
         out = []
-        for m in r.get("data", []):
-            t = m["attributes"]["title"]
-            title = t.get("en") or list(t.values())[0]
+        for m in data.get("data", []):
+            titles = m["attributes"]["title"]
+            title = titles.get("en") or list(titles.values())[0]
             out.append({"id": m["id"], "title": title})
         return out
     except Exception as e:
@@ -19,60 +22,68 @@ def search_manga(q):
 
 def get_chapters(mid):
     try:
-        r = requests.get(f"https://api.mangadex.org/manga/{mid}/feed", params={"limit": 10, "translatedLanguage[]": "en", "order[chapter]": "desc"}, timeout=15).json()
-        return r.get("data", [])
+        url = f"https://api.mangadex.org/manga/{mid}/feed"
+        res = requests.get(url, params={"limit": 10, "translatedLanguage[]": "en", "order[chapter]": "desc"}, timeout=15)
+        return res.json().get("data", [])
     except:
         return []
 
 def get_pages(cid):
     try:
-        r = requests.get(f"https://api.mangadex.org/at-home/server/{cid}", timeout=15).json()
-        return [f'{r["baseUrl"]}/data/{r["chapter"]["hash"]}/{p}' for p in r["chapter"]["data"]]
+        url = f"https://api.mangadex.org/at-home/server/{cid}"
+        res = requests.get(url, timeout=15)
+        j = res.json()
+        base = j["baseUrl"]
+        h = j["chapter"]["hash"]
+        pages = j["chapter"]["data"]
+        links = []
+        for p in pages:
+            links.append(f"{base}/data/{h}/{p}")
+        return links
     except:
         return []
 
 async def start(update, context):
-    await update.message.reply_text(
-        "السلام عليكم ورحمة الله وبركاته\n\n"
-        "أهلاً بك في بوت المانجا الخاص بك!\n"
-        "أرسل لي اسم المانجا التي تريد قراءتها، وسأقوم بجلبها لك على شكل صور مباشرة هنا."
-    )
+    await update.message.reply_text("السلام عليكم\nأهلا بك في بوت المانجا\nأرسل لي اسم المانجا وسأجلبها لك صورا مباشرة.")
 
 async def handle_msg(update, context):
     q = update.message.text
-    if q.startswith("/"): return
-    await update.message.reply_text(f"جاري البحث عن '{q}'... الرجاء الانتظار قليلاً.")
+    if q.startswith("/"):
+        return
+    await update.message.reply_text(f"جاري البحث عن {q}...")
     res = search_manga(q)
     if not res:
-        await update.message.reply_text("عذراً، لم أجد أي نتيجة. حاول البحث باسم آخر مثل: Naruto أو One Piece")
+        await update.message.reply_text("لم أجد أي نتيجة، جرب Naruto")
         return
-    kb = [[InlineKeyboardButton(f"📖 {m['title']}", callback_data=f"m_{m['id']}")] for m in res]
-    await update.message.reply_text("تم العثور على النتائج التالية، الرجاء اختيار واحدة:", reply_markup=InlineKeyboardMarkup(kb))
+    kb = []
+    for m in res:
+        kb.append([InlineKeyboardButton(f"📖 {m['title']}", callback_data=f"m_{m['id']}")])
+    await update.message.reply_text("اختر من النتائج:", reply_markup=InlineKeyboardMarkup(kb))
 
 async def btns(update, context):
-    q = update.callback_query
-    await q.answer()
-    d = q.data
+    cq = update.callback_query
+    await cq.answer()
+    d = cq.data
     if d.startswith("m_"):
         mid = d[2:]
-        await q.edit_message_text("جاري جلب قائمة الفصول، انتظر لحظة...")
+        await cq.edit_message_text("جاري جلب الفصول...")
         chs = get_chapters(mid)
-        kb = [[InlineKeyboardButton(f"الفصل {c['attributes'].get('chapter','?')}", callback_data=f"c_{c['id']}")] for c in chs[:10]]
-        await q.edit_message_text("تم جلب الفصول، الرجاء اختيار الفصل الذي تود قراءته:", reply_markup=InlineKeyboardMarkup(kb))
+        kb = []
+        for c in chs[:10]:
+            num = c["attributes"].get("chapter", "?")
+            kb.append([InlineKeyboardButton(f"الفصل {num}", callback_data=f"c_{c['id']}")])
+        await cq.edit_message_text("اختر الفصل:", reply_markup=InlineKeyboardMarkup(kb))
     elif d.startswith("c_"):
         cid = d[2:]
-        await q.edit_message_text("جاري تجهيز صور الفصل... سيتم إرسالها الآن 📸")
+        await cq.edit_message_text("جاري تجهيز الصور... 📸")
         urls = get_pages(cid)
-        if not urls:
-            await context.bot.send_message(chat_id=q.message.chat_id, text="حدث خطأ أثناء جلب الصور، حاول اختيار فصل آخر.")
-            return
-        await context.bot.send_message(chat_id=q.message.chat_id, text=f"تم العثور على {len(urls)} صفحة، سيتم إرسال أول 10 صفحات.")
+        await context.bot.send_message(chat_id=cq.message.chat_id, text=f"وجدت {len(urls)} صفحة")
         for u in urls[:10]:
             try:
-                await context.bot.send_photo(chat_id=q.message.chat_id, photo=u)
+                await context.bot.send_photo(chat_id=cq.message.chat_id, photo=u)
             except:
                 pass
-        await context.bot.send_message(chat_id=q.message.chat_id, text="✅ انتهى عرض الفصل. إذا أردت فصلاً آخر، أرسل اسم المانجا من جديد.")
+        await context.bot.send_message(chat_id=cq.message.chat_id, text="✅ انتهى")
 
 def main():
     app = Application.builder().token(BOT_TOKEN).build()
