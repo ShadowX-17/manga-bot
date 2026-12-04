@@ -1,145 +1,46 @@
-import os, re, json, requests, urllib.parse
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, filters
+import os
+import requests
+import urllib.parse
+from telegram import Update
+from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
 
-BOT_TOKEN = os.getenv("BOT_TOKEN")
-HEADERS = {"User-Agent": "Mozilla/5.0"}
+TOKEN = os.environ.get("BOT_TOKEN", "حط_التوكن_ديالك_هنا_إلا_ما_كانش_فـ_FadeHost")
 
-def via_proxy(url):
-    # هاد البروكسي هو اللي كيهرب من بلوك FadeHost
-    proxy_url = f"https://api.allorigins.win/raw?url={urllib.parse.quote(url)}"
-    try:
-        r = requests.get(proxy_url, headers=HEADERS, timeout=25)
-        if r.status_code == 200 and r.text:
-            return r.text
-    except Exception as e:
-        print(f"proxy err {e}")
-    return None
+# بروكسي واجد، بلا ما تصاوب والو
+def proxied(url):
+    return "https://corsproxy.io/?url=" + urllib.parse.quote(url, safe="")
 
-def search_manga(q):
-    # نجربو بلا بروكسي أولا، إلا فشل نستعمل بروكسي
-    urls_to_try = [
-        f"https://api.comick.io/v1.0/search?q={q}&type=comic&limit=5",
-    ]
-    for url in urls_to_try:
-        try:
-            txt = via_proxy(url)
-            if not txt: continue
-            data = json.loads(txt)
-            out=[]
-            for m in data:
-                if m.get("title"):
-                    out.append((m["hid"], m["title"]))
-            if out: return out
-        except Exception as e:
-            print(f"search parse err {e} txt={txt[:100] if 'txt' in locals() and txt else ''}")
-            continue
-    return []
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("سلام! صيفط ليا سميت المانغا، وأنا نجيب ليك الفصول 🔥")
 
-def get_chapters(hid):
-    url = f"https://api.comick.io/comic/{hid}/chapters?lang=en&limit=100&chap-order=1"
-    txt = via_proxy(url)
-    if not txt: return []
-    try:
-        r = json.loads(txt)
-        chs = r.get("chapters", [])
-        out=[]; seen=set()
-        for c in chs:
-            n=str(c.get("chap") or "")
-            if not n or n in seen: continue
-            try: float(n)
-            except: continue
-            seen.add(n)
-            out.append((n, c["hid"]))
-        out.sort(key=lambda x: float(x[0]))
-        return out
-    except: return []
-
-def get_pages(chid):
-    url = f"https://api.comick.io/chapter/{chid}/get_images"
-    txt = via_proxy(url)
-    if not txt: return []
-    try:
-        data=json.loads(txt)
-        imgs=[]
-        for im in data:
-            u=im.get("url") or ""
-            if u.startswith("/"): u=f"https://meo.comick.pictures{u}"
-            if u: imgs.append(u)
-        return imgs[:20]
-    except: return []
-
-async def start(u,c):
-    c.user_data.clear()
-    await u.message.reply_text("✅ ShadowX - مصدر Comick + Proxy\nأرسل اسم المانجا")
-
-async def msg(u,c):
-    txt=u.message.text.strip()
-    m=re.search(r'\d+(\.\d+)?', txt)
-    if m and "chaps" in c.user_data and ("فصل" in txt or txt.isdigit()):
-        wanted=m.group(0)
-        for n,cid in c.user_data["chaps"]:
-            if n==wanted:
-                await send_pages(u.effective_chat.id, cid, n, c)
-                return
+async def search_manga(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.message.text.strip()
+    if query.startswith("/"):
         return
-
-    await u.message.reply_text(f"🔍 كنقلب على {txt} (عبر بروكسي)...")
-    res=search_manga(txt)
-    if not res:
-        await u.message.reply_text("⚠️ FadeHost مبلوكي بزاف! حتى بالبروكسي ما خدمش. خاصنا نبدلو الاستضافة لـ Render.\nجرب عاود: Naruto")
-        return
-    c.user_data["res"]=res
-    kb=[[InlineKeyboardButton(f"📚 {t[:35]}", callback_data=f"M{i}")] for i,t in enumerate(res)]
-    await u.message.reply_text("ختار:", reply_markup=InlineKeyboardMarkup(kb))
-
-async def send_pages(chat_id, chid, num, ctx):
-    await ctx.bot.send_message(chat_id=chat_id, text=f"📸 الفصل {num}...")
-    urls=get_pages(chid)
-    if not urls:
-        await ctx.bot.send_message(chat_id=chat_id, text="ما لقيتش الصور")
-        return
-    for u in urls:
-        try: await ctx.bot.send_photo(chat_id=chat_id, photo=u)
-        except: pass
-    await ctx.bot.send_message(chat_id=chat_id, text="✅ انتهى")
-
-async def btn(u,c):
-    q=u.callback_query; await q.answer()
-    d=q.data
-    if d.startswith("M"):
-        idx=int(d[1:])
-        hid,title=c.user_data["res"][idx]
-        await q.edit_message_text(f"✅ {title} - كنقلب على الفصول...")
-        chs=get_chapters(hid)
-        if not chs:
-            await q.message.reply_text("ما كاينش فصول")
+    await update.message.reply_text(f"كنقلب على: {query} ...")
+    try:
+        # نقلب فـ Comick
+        api_url = f"https://api.comick.io/v1.0/search?q={urllib.parse.quote(query)}&limit=5"
+        r = requests.get(proxied(api_url), timeout=20)
+        data = r.json()
+        if not data:
+            await update.message.reply_text("ما لقيت والو 😢 جرب سميت أخرى")
             return
-        c.user_data["chaps"]=chs
-        kb=[[InlineKeyboardButton(f"📖 {n}", callback_data=f"C{n}")] for n,cid in chs[:10]]
-        if len(chs)>10: kb.append([InlineKeyboardButton("التالي ➡️", callback_data="NX10")])
-        await q.message.reply_text(f"{title} - {len(chs)} فصل:", reply_markup=InlineKeyboardMarkup(kb))
-    elif d.startswith("NX"):
-        page=int(d[2:]); chs=c.user_data["chaps"]
-        sl=chs[page:page+10]
-        kb=[[InlineKeyboardButton(f"📖 {n}", callback_data=f"C{n}")] for n,cid in sl]
-        nav=[]
-        if page>0: nav.append(InlineKeyboardButton("⬅️ السابق", callback_data=f"NX{page-10}"))
-        if page+10 < len(chs): nav.append(InlineKeyboardButton("التالي ➡️", callback_data=f"NX{page+10}"))
-        if nav: kb.append(nav)
-        await q.edit_message_text(f"الفصول {page+1}-{page+10}:", reply_markup=InlineKeyboardMarkup(kb))
-    elif d.startswith("C"):
-        num=d[1:]
-        for n,cid in c.user_data["chaps"]:
-            if n==num:
-                await send_pages(q.message.chat_id, cid, n, c)
-                break
+        text = "لقيت ليك:\n\n"
+        for m in data:
+            title = m.get("title", "بدون عنوان")
+            slug = m.get("slug", "")
+            text += f"📖 {title}\n🔗 https://comick.io/comic/{slug}\n\n"
+        await update.message.reply_text(text)
+    except Exception as e:
+        await update.message.reply_text(f"وقع مشكل، عاود جرب: {e}")
 
 def main():
-    app=Application.builder().token(BOT_TOKEN).build()
+    app = Application.builder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CallbackQueryHandler(btn))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, msg))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, search_manga))
+    print("Bot is running...")
     app.run_polling()
 
-if __name__=="__main__": main()
+if __name__ == "__main__":
+    main()
