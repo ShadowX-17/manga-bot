@@ -1,4 +1,5 @@
 import os
+import io
 import requests
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
@@ -43,7 +44,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await q.answer()
     data = q.data
 
-    # 1. إلا ورك على مانغا -> عطيه أزرار الفصول
+    # 1. إلا ورك على مانغا -> أزرار الفصول
     if data.startswith("manga_"):
         manga_id = data.replace("manga_", "")
         try:
@@ -62,21 +63,31 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text(f"مشكل فـ الفصول: {e}")
         return
 
-    # 2. إلا ورك على فصل -> جيب الصور و صيفطهم
+    # 2. إلا ورك على فصل -> نتيليشارجيو الصفحات و نصيفطوهم
     if data.startswith("chap_"):
         chap_id = data.replace("chap_", "")
         await q.message.reply_text("كنجيب الصفحات... ثانية ⏳")
         try:
             r = requests.get(f"{BASE}/at-home/server/{chap_id}", headers=HEADERS, timeout=20)
+            print("at-home:", r.status_code, r.text[:200])
             j = r.json()
             base_url = j["baseUrl"]
             ch_hash = j["chapter"]["hash"]
-            pages = j["chapter"]["data"][:10]  # أول 10 صفحات باش ما يثقلش
-            for p in pages:
+            pages = j["chapter"]["data"][:5]  # أول 5 صفحات باش نتأكدو
+            print(f"لقيت {len(pages)} صفحة")
+
+            for i, p in enumerate(pages):
                 url = f"{base_url}/data/{ch_hash}/{p}"
-                await q.message.reply_photo(photo=url)
-            await q.message.reply_text("هاهما أول 10 صفحات، إلا بغيتي نكملو قولي ليا نزيدو الباقي")
+                print(f"كنجيب صفحة {i+1}: {url}")
+                img = requests.get(url, headers=HEADERS, timeout=20)
+                if img.status_code == 200:
+                    await q.message.reply_photo(photo=io.BytesIO(img.content), caption=f"صفحة {i+1}")
+                else:
+                    await q.message.reply_text(f"صفحة {i+1} ما جاتش: {img.status_code}")
+
+            await q.message.reply_text("هاهما أول 5 صفحات ✅ إلا خدامين قولي ليا نزيدو الباقي")
         except Exception as e:
+            print("خطأ القراءة:", e)
             await q.message.reply_text(f"مشكل فـ القراءة: {e}")
         return
 
