@@ -1,68 +1,81 @@
-import os, requests, urllib.parse
-from telegram import Update
-from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
+import os
+import requests
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
 
-TOKEN = os.environ.get("BOT_TOKEN", "حط_التوكن_ديالك_هنا")
+# التوكن كنجيبوه من Environment Variables ديال FadeHost، ماشي من الكود
+TOKEN = os.getenv("BOT_TOKEN")
 
-BASE = "https://api.mangadex.org"
+if not TOKEN:
+    print("❌ خطأ: BOT_TOKEN ما كاينش فـ Environment Variables")
+    print("سير لـ FadeHost > Environment Variables و زيد BOT_TOKEN = التوكن ديالك")
+    exit()
+
+HEADERS = {"User-Agent": "ShadowX-Bot/2.0"}
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🔥 سلام! صيفط ليا سميت المانغا، وأنا نجيب ليك الفصول")
+    await update.message.reply_text("سلام 🔥\nأنا ShadowX V2\nصيفط ليا سميت المانغا، وأنا نجيب ليك الفصول")
 
-async def search_manga(update: Update, context: ContextTypes.DEFAULT_TYPE):
+def search_manga(query):
+    try:
+        r = requests.get(
+            "https://api.mangadex.org/manga",
+            params={"title": query, "limit": 10, "includes[]": "cover_art", "availableTranslatedLanguage[]": ["en", "ar"]},
+            headers=HEADERS, timeout=20
+        )
+        if r.status_code != 200:
+            print(f"Search status: {r.status_code}")
+            return []
+        data = r.json()
+        return data.get("data", [])
+    except Exception as e:
+        print("Search error:", e)
+        return []
+
+async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.message.text.strip()
     if query.startswith("/"):
         return
     await update.message.reply_text(f"كنقلب على: {query} ...")
+    results = search_manga(query)
+    if not results:
+        await update.message.reply_text("ما لقيتش نتائج، جرب سمية أخرى بالإنجليزية بحال Naruto")
+        return
+
+    keyboard = []
+    for m in results:
+        attrs = m.get("attributes", {})
+        titles = attrs.get("title", {})
+        title = titles.get("en") or titles.get("ja-ro") or (list(titles.values())[0] if titles else "بدون عنوان")
+        keyboard.append([InlineKeyboardButton(title[:60], callback_data=f"manga_{m['id']}")])
+
+    await update.message.reply_text("شنو بغيتي؟ اختار:", reply_markup=InlineKeyboardMarkup(keyboard))
+
+async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    manga_id = q.data.replace("manga_", "")
     try:
-        r = requests.get(f"{BASE}/manga", params={"title": query, "limit": 5, "includes[]": "cover_art"}, timeout=20, headers={"User-Agent": "Mozilla/5.0"})
-        data = r.json()
-        results = data.get("data", [])
-        if not results:
-            await update.message.reply_text("ما لقيت والو 😢 جرب سميت أخرى بالإنجليزية، مثلا: Naruto")
+        r = requests.get(
+            "https://api.mangadex.org/manga/" + manga_id + "/feed",
+            params={"translatedLanguage[]": ["en"], "order[chapter]": "asc", "limit": 20},
+            headers=HEADERS, timeout=20
+        )
+        chapters = r.json().get("data", [])
+        if not chapters:
+            await q.message.reply_text("ما لقيتش فصول بالإنجليزية لهاد المانغا")
             return
-        text = "لقيت ليك:\n\n"
-        for m in results:
-            attrs = m.get("attributes", {})
-            titles = attrs.get("title", {})
-            title = titles.get("en") or list(titles.values())[0] if titles else "بدون عنوان"
-            mid = m.get("id", "")
-            text += f"📖 {title}\n🆔 `{mid}`\nصيفط ليا هاد الـ ID باش نجيب ليك الفصول\n\n"
-        text += "صيفط ليا الـ ID ديال المانغا اللي بغيتي"
-        await update.message.reply_text(text)
-        # حفظنا النتائج باش منين يصيفط ID نجيبو الفصول
-        context.user_data["last_results"] = {m.get("id"): m for m in results}
+        text = "الفصول الأولى:\n\n"
+        for c in chapters[:15]:
+            num = c["attributes"].get("chapter", "?")
+            text += f"فصل {num}\n"
+        await q.message.reply_text(text)
     except Exception as e:
-        await update.message.reply_text(f"وقع مشكل: {e}")
+        await q.message.reply_text(f"وقع مشكل فـ جلب الفصول: {e}")
 
-async def get_chapters(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    mid = update.message.text.strip()
-    # إلا كان ID (طويل و فيه -) نجيبو الفصول
-    if len(mid) > 20 and "-" in mid:
-        try:
-            await update.message.reply_text("كنجيب الفصول...")
-            r = requests.get(f"{BASE}/manga/{mid}/feed", params={"limit": 10, "translatedLanguage[]": "en", "order[chapter]": "desc"}, timeout=20)
-            chaps = r.json().get("data", [])
-            if not chaps:
-                await update.message.reply_text("ما لقيت فصول 😢")
-                return
-            text = "آخر الفصول:\n\n"
-            for c in chaps:
-                a = c.get("attributes", {})
-                text += f"📄 فصل {a.get('chapter', '?')} - {a.get('title', '')}\n🔗 https://mangadex.org/chapter/{c.get('id')}\n\n"
-            await update.message.reply_text(text)
-            return
-        except Exception as e:
-            await update.message.reply_text(f"وقع مشكل فالفصول: {e}")
-            return
-    await search_manga(update, context)
-
-def main():
-    app = Application.builder().token(TOKEN).build()
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, get_chapters))
-    print("Bot running...")
-    app.run_polling()
-
-if __name__ == "__main__":
-    main()
+app = ApplicationBuilder().token(TOKEN).build()
+app.add_handler(CommandHandler("start", start))
+app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
+app.add_handler(CallbackQueryHandler(on_button))
+print("✅ Bot V2 started...")
+app.run_polling()
